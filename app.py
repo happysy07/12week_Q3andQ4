@@ -1,3 +1,7 @@
+import os
+import re
+import time
+
 import pandas as pd
 import streamlit as st
 from selenium import webdriver
@@ -48,7 +52,7 @@ def crawl_saramin():
 def crawl_jobkorea():
     driver = webdriver.Chrome()
     try:
-        wait = WebDriverWait(driver, 10)
+        wait = WebDriverWait(driver, 15)
         driver.get('https://www.jobkorea.co.kr/')
         box = wait.until(EC.visibility_of_element_located(
             (By.CSS_SELECTOR, 'input[placeholder="JOB 검색"]')))
@@ -56,25 +60,35 @@ def crawl_jobkorea():
         box.clear()
         box.send_keys(KEYWORD)
         box.send_keys(Keys.ENTER)
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, 'a[href*="GI_Read"]')))
+        time.sleep(2)
 
-        base = '//*[contains(@id, "-content-recruit")]/div/div[2]/div[2]/div[{i}]/div/div/div/div[2]'
-        title_x = base + '/div[2]/a/span'
-        company_x = base + '/span/a/span[1]'
-        location_x = base + '/div[3]/div[1]/div[1]/div[1]/span'
-        career_x = base + '/div[3]/div[2]/div[1]/span'
-
-        def get_text(xpath):
-            els = driver.find_elements(By.XPATH, xpath)
-            return els[0].get_attribute('textContent').strip() if els else ''
-
-        wait.until(EC.presence_of_element_located((By.XPATH, title_x.format(i=1))))
-        rows = []
-        for i in range(1, 21):
-            title = get_text(title_x.format(i=i))
-            if not title:
+        by_id, order = {}, []
+        for a in driver.find_elements(By.CSS_SELECTOR, 'a[href*="GI_Read"]'):
+            m = re.search(r'GI_Read/(\d+)', a.get_attribute('href') or '')
+            text = (a.get_attribute('textContent') or '').strip()
+            if not m or not text:
                 continue
-            rows.append(['JobKorea', get_text(company_x.format(i=i)), title,
-                        get_text(location_x.format(i=i)), get_text(career_x.format(i=i))])
+            gid = m.group(1)
+            if gid not in by_id:
+                by_id[gid] = {'texts': [], 'link': a}
+                order.append(gid)
+            if text not in by_id[gid]['texts']:
+                by_id[gid]['texts'].append(text)
+
+        region = r'^(서울|경기|인천|부산|대구|대전|광주|울산|세종|강원|충북|충남|전북|전남|경북|경남|제주)'
+        rows = []
+        for gid in order:
+            texts = by_id[gid]['texts']
+            if len(texts) < 2:
+                continue
+            title, company = texts[0], texts[1]
+            card = by_id[gid]['link'].find_element(By.XPATH, '../..')
+            lines = [t.strip() for t in (card.get_attribute('innerText') or '').split('\n') if t.strip()]
+            location = next((t for t in lines if re.match(region, t)), '')
+            career = next((t for t in lines if re.search(r'(신입|경력)', t) and len(t) <= 12
+                            and t not in (title, company)), '')
+            rows.append(['JobKorea', company, title, location, career])
         return pd.DataFrame(rows, columns=COLUMNS)
     finally:
         driver.quit()
